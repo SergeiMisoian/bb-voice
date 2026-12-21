@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// `BBVoice --selftest`: checks the hotkey logic without touching the keyboard or microphone.
@@ -8,6 +9,8 @@ enum SelfTest {
     static func run() -> Bool {
         stateMachine()
         modifierDetection()
+        modifierChords()
+        chordEvents()
         hotkeyModel()
         replacements()
         voiceStatus()
@@ -100,6 +103,130 @@ enum SelfTest {
         expect(HotkeyMonitor.onlyThisModifierHeld(flags: ModifierFlags.command | 0x10 | ModifierFlags.function, keyCode: KeyCode.rightCommand), true, "right command ignores fn")
         expect(HotkeyMonitor.onlyThisModifierHeld(flags: ModifierFlags.shift | 0x04, keyCode: KeyCode.rightShift), true, "right shift alone")
         expect(KeyCode.genericFlag(KeyCode.function), 0, "fn has no combo flag")
+    }
+
+    private static func modifierChords() {
+        let control = ModifierFlags.control
+        let option = ModifierFlags.option
+        let both = control | option
+        let chord = Hotkey.controlOption
+        expect(chord.displayName, "⌃⌥", "modifier order in label")
+        expect(Hotkey.modifierPresets.contains(chord), true, "Control + Option preset")
+        let decoded = try? JSONDecoder().decode(Hotkey.self, from: JSONEncoder().encode(chord))
+        expect(decoded, chord, "modifier chord round-trips through JSON")
+        let legacy = Data(#"{"kind":"modifier","keyCode":58,"modifiers":0}"#.utf8)
+        expect(try? JSONDecoder().decode(Hotkey.self, from: legacy),
+               Hotkey(kind: .modifier, keyCode: KeyCode.leftOption), "existing single modifier preference")
+
+        for ctrl in [KeyCode.leftControl, KeyCode.rightControl] {
+            for opt in [KeyCode.leftOption, KeyCode.rightOption] {
+                let c = control | (KeyCode.deviceMask(ctrl) ?? 0)
+                let o = option | (KeyCode.deviceMask(opt) ?? 0)
+                expect(ModifierChange(keyCode: ctrl, flags: c).pressedHotkey == chord, false, "Control alone")
+                expect(ModifierChange(keyCode: opt, flags: o).pressedHotkey == chord, false, "Option alone")
+                expect(ModifierChange(keyCode: opt, flags: c | o).pressedHotkey, chord, "Control then Option")
+                expect(ModifierChange(keyCode: ctrl, flags: c | o).pressedHotkey, chord, "Option then Control")
+                expect(ModifierChange(keyCode: opt, flags: c).releases(chord), true, "release Option first")
+                expect(ModifierChange(keyCode: ctrl, flags: o).releases(chord), true, "release Control first")
+            }
+        }
+
+        let shift = ModifierFlags.shift
+        expect(ModifierChange(keyCode: KeyCode.leftOption, flags: both).pressedHotkey, chord, "generic flags only")
+        expect(ModifierChange(keyCode: KeyCode.leftOption, flags: both | 0x01).pressedHotkey, chord, "remapped Option with physical Control")
+        expect(ModifierChange(keyCode: KeyCode.leftControl, flags: both | 0x20).pressedHotkey, chord, "remapped Control with physical Option")
+        expect(ModifierChange(keyCode: KeyCode.leftOption, flags: both | 0x40).isDown, false, "release with opposite Option held")
+        expect(ModifierChange(keyCode: KeyCode.leftShift, flags: both | shift).pressedHotkey,
+               .modifierChord(both | shift), "a third modifier changes the chord")
+        expect(ModifierChange(keyCode: KeyCode.leftShift, flags: both).pressedHotkey, nil, "release cannot start a chord")
+        expect(ModifierChange(keyCode: KeyCode.leftShift, flags: both).releases(chord), false, "unrelated release")
+        expect(ModifierChange(keyCode: KeyCode.leftOption, flags: both | 0x40).releases(chord), false, "other Option still down")
+        expect(ModifierChange(keyCode: KeyCode.leftOption, flags: option | 0x60).pressedHotkey, nil, "two Options are not a chord")
+        expect(ModifierChange(keyCode: KeyCode.function, flags: both | ModifierFlags.function).pressedHotkey, nil, "Fn stays standalone")
+
+        for mode in [TriggerMode.hybrid, .toggle] {
+            var m = TriggerStateMachine(mode: mode)
+            expect(m.press(at: 0, deferStop: true), .start, "chord starts \(mode)")
+            expect(m.release(at: 0.1), nil, "tap goes hands-free in \(mode)")
+            expect(m.press(at: 1, deferStop: true), nil, "wait for possible shortcut in \(mode)")
+            expect(m.interrupt(), nil, "⌃⌥D leaves earlier recording alone in \(mode)")
+            expect(m.release(at: 1.2), nil, "ignore the shortcut release in \(mode)")
+            expect(m.isRecording, true, "still recording after shortcut in \(mode)")
+            expect(m.press(at: 2, deferStop: true), nil, "second chord press in \(mode)")
+            expect(m.release(at: 2.1), .stop, "clean chord release stops \(mode)")
+        }
+    }
+
+    /// Replay the tap callback in-process. No event is posted to the system.
+    private static func chordEvents() {
+        guard let event = CGEvent(source: nil) else {
+            expect(false, true, "create local keyboard event")
+            return
+        }
+        let monitor = HotkeyMonitor(hotkey: .controlOption)
+        let control = ModifierFlags.control | 0x01
+        let both = control | ModifierFlags.option
+        var events: [String] = []
+        var assignments: [Hotkey?] = []
+        monitor.onPress = { _ in events.append("press") }
+        monitor.onInterrupt = { _ in events.append("interrupt") }
+        monitor.onRelease = { _ in events.append("release") }
+
+        func send(_ type: CGEventType, _ key: UInt16, _ flags: UInt64) {
+            event.type = type
+            event.flags = CGEventFlags(rawValue: flags)
+            event.setIntegerValueField(.keyboardEventKeycode, value: Int64(key))
+            _ = monitor.handle(type: type, event: event)
+        }
+        func press() {
+            send(.flagsChanged, KeyCode.leftControl, control)
+            send(.flagsChanged, KeyCode.leftOption, both)
+        }
+        func release() {
+            send(.flagsChanged, KeyCode.leftOption, control)
+            send(.flagsChanged, KeyCode.leftControl, 0)
+        }
+        func drainCallbacks() {
+            DispatchQueue.main.async { CFRunLoopStop(CFRunLoopGetMain()) }
+            CFRunLoopRunInMode(.defaultMode, 1, false)
+        }
+
+        send(.keyDown, 2, 0)
+        press()
+        send(.keyUp, 2, both)
+        release()
+        drainCallbacks()
+        expect(events, [], "a letter already held prevents a chord")
+
+        press()
+        send(.tapDisabledByTimeout, 0, 0)
+        release()
+        press()
+        release()
+        drainCallbacks()
+        expect(events, ["press", "interrupt", "release", "press", "release"], "timeout interrupts and resets a chord")
+
+        monitor.beginCapture { assignments.append($0) }
+        press()
+        release()
+        monitor.cancelCapture()
+        monitor.beginCapture { assignments.append($0) }
+        press()
+        release()
+        drainCallbacks()
+        expect(assignments, [nil, .controlOption], "cancel discards the queued assignment")
+
+        events.removeAll()
+        monitor.beginCapture { if let key = $0 { monitor.setHotkey(key) } }
+        press()
+        send(.keyDown, 2, both)
+        send(.keyUp, 2, both)
+        release()
+        press()
+        release()
+        drainCallbacks()
+        expect(monitor.hotkey, Hotkey(kind: .combo, keyCode: 2, modifiers: Hotkey.controlOption.modifiers), "capture ⌃⌥D")
+        expect(events, [], "queued events from a previous hotkey are discarded")
     }
 
     private static func voiceStatus() {

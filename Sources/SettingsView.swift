@@ -1,4 +1,6 @@
 import AppKit
+import AVFoundation
+import Combine
 import ServiceManagement
 import SwiftUI
 
@@ -252,13 +254,13 @@ struct SettingsView: View {
             LabeledContent(L("Клавиша", "Key")) {
                 HStack(spacing: 8) {
                     Button(action: toggleCapture) {
-                        Text(capturing ? L("Нажмите клавишу… (Esc — отмена)", "Press a key… (Esc to cancel)") : settings.hotkey.displayName)
+                        Text(capturing ? L("Нажмите клавиши… (Esc — отмена)", "Press keys… (Esc to cancel)") : settings.hotkey.displayName)
                             .frame(minWidth: 200)
                     }
                     .controlSize(.large)
                     .disabled(!tapRunning && !capturing)
                     Menu(L("Варианты", "Presets")) {
-                        ForEach(Hotkey.modifierPresets, id: \.keyCode) { preset in
+                        ForEach(Hotkey.modifierPresets, id: \.self) { preset in
                             Button(preset.displayName) {
                                 stopCapture()
                                 settings.hotkey = preset
@@ -276,8 +278,8 @@ struct SettingsView: View {
             .pickerStyle(.segmented)
             Text(settings.mode.explanation)
                 .font(.callout).foregroundStyle(.secondary)
-            Text(L("Нажмите кнопку с клавишей, затем нужную клавишу: одиночный модификатор (правый ⌥, Fn…) или сочетание с ⌘ или ⌃, F‑клавишу или ⌥Пробел. Esc во время записи — отмена.",
-                   "Click the key button, then press the key you want: a lone modifier (right ⌥, Fn…), a combo with ⌘ or ⌃, an F-key or ⌥Space. Esc cancels a recording."))
+            Text(L("Нажмите кнопку и зажмите нужные клавиши вместе. Для ⌃⌥ нажмите Control и Option, затем отпустите их. Также можно выбрать один модификатор, сочетание с ⌘ или ⌃, F‑клавишу или ⌥Пробел. Esc отменяет запись.",
+                   "Click the key button and press the keys together. For ⌃⌥, hold Control and Option, then release them. You can also use a single modifier, a shortcut with ⌘ or ⌃, an F-key or ⌥Space. Esc cancels recording."))
                 .font(.caption).foregroundStyle(.secondary)
             if settings.hotkey.kind == .modifier && settings.hotkey.keyCode == KeyCode.function {
                 Text(L("Для Fn/🌐: Системные настройки → Клавиатура → «Нажатие клавиши 🌐» → «Ничего не делать», иначе macOS откроет эмодзи или свою диктовку.",
