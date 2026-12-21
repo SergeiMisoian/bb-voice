@@ -45,6 +45,14 @@ When everything is green, a short “BB Voice is ready” note appears at the bo
 
 Default hotkey: **right ⌥ Option**.
 
+To assign **⌃⌥ Control + Option**, choose it from **Settings → Hotkey → Presets** or click
+the current key, hold both modifiers together and release them. Combine any two or more of
+Control, Option, Shift and Command in any order, on either side of the keyboard. A single
+modifier still distinguishes left from right. To assign ⌃⌥D, press D before releasing the modifiers.
+
+With ⌃⌥ as your hotkey, press ⌃⌥ again and release either key to stop hands-free dictation.
+Using ⌃⌥D during hands-free dictation leaves the session running.
+
 | Mode | What it does |
 | --- | --- |
 | Auto (default) | Hold the key and speak, release to insert. A short tap starts hands-free mode; tap again to finish. |
@@ -54,8 +62,9 @@ Default hotkey: **right ⌥ Option**.
 - **Esc** cancels a recording or a transcription in progress.
 - If you switch apps while BB is transcribing, the text is copied to the clipboard instead of
   being typed into the wrong app.
-- Shortcuts that use the hotkey modifier (⌥+letter, ⌥+arrow, ⌘-click…) do not start dictation.
-- Settings: the hotkey (a lone modifier such as right ⌥ or Fn, a combo with ⌘ or ⌃, an F-key or
+- BB Voice briefly delays recording so you can use shortcuts such as ⌥+letter, ⌥+arrow or ⌘-click.
+  If recording has already started, the extra key or click interrupts it.
+- Settings include the hotkey (a single modifier including Fn, several modifiers, a combo with ⌘ or ⌃, an F-key or
   ⌥Space), mode, vocabulary hint, word replacements (`from => to`), insertion method, interface
   language (System, English or Russian), sounds, on-screen indicator, open at login.
 - Menu bar: start/stop, retry a failed transcription, history of the last 20 phrases (click to
@@ -141,6 +150,15 @@ cd bb-voice
 
 При первом запуске откроется список готовности: разрешите микрофон и включите BB Voice в
 «Универсальном доступе». Язык интерфейса — в настройках: «Как в системе», English или «Русский».
+
+Чтобы назначить **⌃⌥ Control + Option**, выберите его в «Горячая клавиша → Варианты» или
+нажмите кнопку с текущей клавишей, зажмите Control и Option вместе и отпустите их. Можно
+сочетать два и более модификатора из ⌃, ⌥, ⇧ и ⌘ в любом порядке и с любой стороны клавиатуры.
+У одиночных модификаторов по-прежнему различаются левая и правая клавиши. Чтобы назначить
+⌃⌥D, нажмите D до того, как отпустите модификаторы.
+
+Если вы выбрали ⌃⌥, для завершения диктовки без удержания снова нажмите ⌃⌥ и отпустите
+одну из клавиш. В этом режиме сочетание ⌃⌥D не прервёт диктовку.
 
 После обновления (`git pull && ./build.sh --install`) «Универсальный доступ» нужно включить
 заново, если у вас нет сертификата разработчика Apple. Если значок спрятан за вырезом экрана —

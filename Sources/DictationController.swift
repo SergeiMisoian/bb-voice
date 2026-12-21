@@ -8,7 +8,7 @@ final class DictationController {
 
     static let maxDuration: TimeInterval = 10 * 60
     static let minDuration: TimeInterval = 0.2
-    /// A lone-modifier hotkey is also part of ordinary shortcuts (⌥+letter, ⌘-click). The
+    /// Modifier-only hotkeys can also be part of ordinary shortcuts (⌃⌥D, ⌘-click). The
     /// microphone starts a moment after the press and the sound/indicator later still, so such
     /// shortcuts cancel the session before anything is heard or seen.
     static let modifierStartDelay: TimeInterval = 0.15
@@ -85,7 +85,8 @@ final class DictationController {
     // MARK: - Hotkey events
 
     private func hotkeyPressed(at time: TimeInterval) {
-        apply(machine.press(at: time), delayedStart: settings.hotkey.kind == .modifier)
+        let kind = settings.hotkey.kind
+        apply(machine.press(at: time, deferStop: kind == .modifierChord), delayedStart: kind != .combo)
     }
 
     private func hotkeyReleased(at time: TimeInterval) {

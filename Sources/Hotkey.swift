@@ -28,26 +28,46 @@ enum TriggerMode: String, CaseIterable, Codable, Identifiable {
     }
 }
 
-/// A user-assignable trigger: either a lone modifier key (e.g. right Option) or a key combination.
-struct Hotkey: Codable, Equatable {
-    enum Kind: String, Codable { case modifier, combo }
+/// A single physical modifier, a set of modifiers, or a shortcut with a regular key.
+struct Hotkey: Codable, Hashable {
+    enum Kind: String, Codable { case modifier, modifierChord, combo }
 
     var kind: Kind
+    /// Unused for modifier chords, which have no primary key.
     var keyCode: UInt16
-    /// Only for `.combo`: generic modifier flags (see `ModifierFlags`).
+    /// Side-independent modifier flags for chords and regular shortcuts.
     var modifiers: UInt64 = 0
 
     static let rightOption = Hotkey(kind: .modifier, keyCode: KeyCode.rightOption)
+    static let controlOption = modifierChord(ModifierFlags.control | ModifierFlags.option)
+
+    static func modifierChord(_ modifiers: UInt64) -> Hotkey {
+        Hotkey(kind: .modifierChord, keyCode: 0, modifiers: modifiers)
+    }
 
     static let modifierPresets: [Hotkey] = [
         KeyCode.rightOption, KeyCode.rightCommand, KeyCode.function, KeyCode.rightControl,
         KeyCode.rightShift, KeyCode.leftOption, KeyCode.leftControl,
-    ].map { Hotkey(kind: .modifier, keyCode: $0) }
+    ].map { Hotkey(kind: .modifier, keyCode: $0) } + [.controlOption]
+
+    var modifierFlags: UInt64 {
+        kind == .modifier ? KeyCode.genericFlag(keyCode) : modifiers
+    }
+
+    func includesModifier(_ key: UInt16) -> Bool {
+        switch kind {
+        case .modifier: return key == keyCode
+        case .modifierChord: return modifiers & KeyCode.genericFlag(key) != 0
+        case .combo: return false
+        }
+    }
 
     var displayName: String {
         switch kind {
         case .modifier:
             return KeyCode.modifierName(keyCode)
+        case .modifierChord:
+            return ModifierFlags.symbols(modifiers)
         case .combo:
             return ModifierFlags.symbols(modifiers) + KeyCode.keyName(keyCode)
         }
@@ -69,20 +89,16 @@ enum KeyCode {
     static let rightControl: UInt16 = 62
     static let function: UInt16 = 63
 
+    private static let sideBits: [UInt16: UInt64] = [
+        leftControl: 0x0001, rightControl: 0x2000,
+        leftShift: 0x0002, rightShift: 0x0004,
+        leftCommand: 0x0008, rightCommand: 0x0010,
+        leftOption: 0x0020, rightOption: 0x0040,
+    ]
+
     /// Device-dependent flag bit that is set while this particular modifier key is down.
     static func deviceMask(_ keyCode: UInt16) -> UInt64? {
-        switch keyCode {
-        case leftControl: return 0x0000_0001
-        case leftShift: return 0x0000_0002
-        case rightShift: return 0x0000_0004
-        case leftCommand: return 0x0000_0008
-        case rightCommand: return 0x0000_0010
-        case leftOption: return 0x0000_0020
-        case rightOption: return 0x0000_0040
-        case rightControl: return 0x0000_2000
-        case function: return ModifierFlags.function
-        default: return nil
-        }
+        keyCode == function ? ModifierFlags.function : sideBits[keyCode]
     }
 
     static func isModifier(_ keyCode: UInt16) -> Bool { deviceMask(keyCode) != nil }
@@ -98,8 +114,10 @@ enum KeyCode {
         }
     }
 
-    static let allModifierDeviceBits: UInt64 = 0x0000_0001 | 0x0000_0002 | 0x0000_0004 | 0x0000_0008
-        | 0x0000_0010 | 0x0000_0020 | 0x0000_0040 | 0x0000_2000
+    static let allModifierDeviceBits = sideBits.values.reduce(0, |)
+    static let sideBitsByFlag: [UInt64: UInt64] = sideBits.reduce(into: [:]) { masks, key in
+        masks[genericFlag(key.key), default: 0] |= key.value
+    }
 
     static func modifierName(_ keyCode: UInt16) -> String {
         switch keyCode {
@@ -187,35 +205,43 @@ struct TriggerStateMachine {
     var minimumHold: TimeInterval = 0.2
 
     private(set) var isRecording = false
-    private var keyHeld = false
-    private var pressedAt: TimeInterval = 0
-    private var startedByCurrentPress = false
-    private var ignoreRelease = false
+    private enum HeldPress {
+        case started(at: TimeInterval)
+        case stopOnRelease
+        case ignored
+    }
+    private var heldPress: HeldPress?
 
     init(mode: TriggerMode) {
         self.mode = mode
     }
 
-    mutating func press(at time: TimeInterval) -> DictationCommand? {
-        guard !keyHeld else { return nil }
-        keyHeld = true
-        ignoreRelease = false
-        pressedAt = time
+    mutating func press(at time: TimeInterval, deferStop: Bool = false) -> DictationCommand? {
+        guard heldPress == nil else { return nil }
         if isRecording {
+            // A modifier chord can still turn into a shortcut (e.g. ⌃⌥D).
+            // Only a clean release should stop an existing hands-free session.
+            if deferStop {
+                heldPress = .stopOnRelease
+                return nil
+            }
             isRecording = false
-            startedByCurrentPress = false
+            heldPress = .ignored
             return .stop
         }
         isRecording = true
-        startedByCurrentPress = true
+        heldPress = .started(at: time)
         return .start
     }
 
     mutating func release(at time: TimeInterval) -> DictationCommand? {
-        guard keyHeld else { return nil }
-        keyHeld = false
-        defer { startedByCurrentPress = false }
-        guard !ignoreRelease, isRecording, startedByCurrentPress else { return nil }
+        defer { heldPress = nil }
+        guard isRecording else { return nil }
+        if case .stopOnRelease = heldPress {
+            isRecording = false
+            return .stop
+        }
+        guard case .started(let pressedAt) = heldPress else { return nil }
         let held = time - pressedAt
         switch mode {
         case .hold:
@@ -232,40 +258,35 @@ struct TriggerStateMachine {
         }
     }
 
-    /// Another key was pressed while a lone-modifier hotkey was held: the user is typing a
-    /// shortcut such as ⌥+letter, so a session started by this press is discarded.
+    /// Another key turned the modifiers into a shortcut. Cancel only a session
+    /// started by this press, leaving an earlier hands-free session alone.
     mutating func interrupt() -> DictationCommand? {
-        guard keyHeld, !ignoreRelease else { return nil }
-        ignoreRelease = true
-        guard isRecording, startedByCurrentPress else { return nil }
+        guard let press = heldPress else { return nil }
+        heldPress = .ignored
+        guard isRecording, case .started = press else { return nil }
         isRecording = false
-        startedByCurrentPress = false
         return .cancel
     }
 
     mutating func escape() -> DictationCommand? {
         guard isRecording else { return nil }
-        isRecording = false
-        startedByCurrentPress = false
-        ignoreRelease = keyHeld
+        sessionEnded()
         return .cancel
     }
 
     /// The session ended outside of the hotkey (menu, time limit, recorder error).
     mutating func sessionEnded() {
         isRecording = false
-        startedByCurrentPress = false
-        ignoreRelease = keyHeld
+        if heldPress != nil { heldPress = .ignored }
     }
 
     /// Start or stop from the menu: behaves like a hands-free session.
     mutating func manualToggle() -> DictationCommand {
         if isRecording {
-            isRecording = false
+            sessionEnded()
             return .stop
         }
         isRecording = true
-        startedByCurrentPress = false
         return .start
     }
 }
